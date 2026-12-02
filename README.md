@@ -27,6 +27,7 @@ Then just tell Claude: *"watch this video: <url>"*.
 ## Requirements
 - `yt-dlp` and `ffmpeg`/`ffprobe` on PATH
 - (optional) `pip install faster-whisper` — only needed for videos without captions
+  - Pin PyAV as well: `pip install faster-whisper "av<19"`. faster-whisper 1.2.1 fails on PyAV 19 with `TypeError: open() got an unexpected keyword argument 'metadata_errors'`.
 
 ## Analyze & batch
 - **Analyze** — after watching, Claude writes a structured breakdown (hook · format · structure · pacing · visual layout), every point grounded in a frame timestamp + transcript line. See `SKILL.md → Analyze`.

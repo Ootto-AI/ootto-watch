@@ -34,9 +34,16 @@ def _need(binary):
 def download(url: str, out: Path) -> Path:
     """Pull the video (+ English auto-captions if present) with yt-dlp."""
     _need("yt-dlp")
-    _run(["yt-dlp", "-f", "mp4/best", "--write-subs", "--write-auto-subs",
-          "--sub-langs", "en.*", "--convert-subs", "srt",
-          "-o", str(out / "video.%(ext)s"), url])
+    try:
+        _run(["yt-dlp", "-f", "mp4/best", "--write-subs", "--write-auto-subs",
+              "--sub-langs", "en.*", "--convert-subs", "srt",
+              "-o", str(out / "video.%(ext)s"), url])
+    except subprocess.CalledProcessError as e:
+        # Surface yt-dlp's own reason (blocked host, login wall, private video...) instead of a
+        # bare traceback. SystemExit also lets batch mode skip this URL and keep going.
+        lines = [ln for ln in (e.stderr or "").splitlines() if ln.strip()]
+        reason = [ln for ln in lines if ln.startswith("ERROR")] or lines
+        sys.exit(f"yt-dlp failed (exit {e.returncode}): " + " | ".join(reason[-3:]))
     vid = next((p for p in out.glob("video.*") if p.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov")), None)
     if not vid:
         sys.exit("Download failed: no video file produced.")
@@ -63,7 +70,7 @@ def frame_rate(dur: float, every: float, max_frames: int) -> float:
     return max(0.1, target / dur)
 
 
-def extract_frames(vid: Path, out: Path, fps: float):
+def extract_frames(vid: Path, out: Path, fps: float, dur: float = 0.0):
     fdir = out / "frames"
     if fdir.exists():
         shutil.rmtree(fdir)
@@ -72,7 +79,13 @@ def extract_frames(vid: Path, out: Path, fps: float):
     _run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(vid),
           "-vf", f"fps={fps},scale=512:-2", "-q:v", "3", str(fdir / "f%03d.jpg")])
     frames = sorted(fdir.glob("f*.jpg"))
-    index = [{"frame": i, "t": round(i / fps, 2), "file": f"frames/{p.name}"} for i, p in enumerate(frames)]
+    # ffmpeg's fps filter (round=near) keeps, for output frame i, the last source frame before the
+    # midpoint of its slot, so frame i sits at about (i + 0.5) / fps, not i / fps. Without the half
+    # interval offset the timestamps run early (about 9s on a 30 minute video). Clamp to the duration.
+    def _t(i):
+        t = (i + 0.5) / fps
+        return round(min(t, dur) if dur > 0 else t, 2)
+    index = [{"frame": i, "t": _t(i), "file": f"frames/{p.name}"} for i, p in enumerate(frames)]
     (out / "index.json").write_text(json.dumps(index, indent=2))
     return len(frames)
 
@@ -102,12 +115,16 @@ def transcribe(vid: Path, out: Path, no_whisper: bool) -> str:
     try:
         from faster_whisper import WhisperModel
     except Exception:
-        print("  (no captions + faster-whisper not installed → skipping transcript; pip install faster-whisper)")
+        print("  (no captions + faster-whisper not installed → skipping transcript; pip install faster-whisper \"av<19\")")
         return ""
     print("  transcribing with faster-whisper (local)…")
-    model = WhisperModel("base", device="cpu", compute_type="int8")
-    segs, _ = model.transcribe(str(vid), language="en")
-    return " ".join(s.text.strip() for s in segs).strip()
+    try:
+        model = WhisperModel("base", device="cpu", compute_type="int8")
+        segs, _ = model.transcribe(str(vid), language="en")
+        return " ".join(s.text.strip() for s in segs).strip()
+    except Exception as e:  # model download blocked, audio decode error, etc: keep the frames
+        print(f"  (transcription failed → continuing with frames only: {type(e).__name__}: {str(e)[:200]})")
+        return ""
 
 
 def watch_one(url: str, out: Path, max_frames: int, every: float, no_whisper: bool) -> dict:
@@ -118,7 +135,7 @@ def watch_one(url: str, out: Path, max_frames: int, every: float, no_whisper: bo
     dur = duration_s(vid)
     fps = frame_rate(dur, every, max_frames)
     print(f"→ {dur:.0f}s video · sampling ~{fps:.2f} fps")
-    n = extract_frames(vid, out, fps)
+    n = extract_frames(vid, out, fps, dur)
     text = transcribe(vid, out, no_whisper)
     (out / "transcript.txt").write_text(text, encoding="utf-8")
     print(f"✓ {n} frames · transcript {len(text.split())} words → {out}")

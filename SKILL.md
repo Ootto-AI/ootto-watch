@@ -18,7 +18,7 @@ When the user gives a video URL:
    Useful flags: `--max-frames 60` (cap frames), `--no-whisper` (captions only, fully free/offline), `--every 0` (auto-pace by duration).
 
 2. It writes:
-   - `watch_out/frames/f000.jpg …` — sampled frames (named by index)
+   - `watch_out/frames/f001.jpg …` — sampled frames (file numbers start at 1; `frame` in the index starts at 0)
    - `watch_out/transcript.txt` — the spoken words
    - `watch_out/index.json` — `[{frame, t, file}]` so each frame maps to its timestamp
 
